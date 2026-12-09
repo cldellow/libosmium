@@ -1,16 +1,17 @@
 # Libosmium
 
-> **This fork** adds three speed-ups to libosmium:
+> **This fork** adds four speed-ups to libosmium:
 >
 > - On sorted PBF files, passes that don't need nodes (or relations) seek past those blocks instead of decompressing them.
 > - The thread pool defaults to one thread per core.
 > - PBF blocks are decompressed with libdeflate when it's installed.
+> - A new Reader option, `osmium::io::untagged_nodes_filter`, lets the PBF reader leave out untagged nodes the caller doesn't need, without building them.
 >
-> On france.osm.pbf (5.1 GB, 4 cores), `osmium tags-filter` with referenced objects goes from 129 s to 38 s, with byte-identical output.
+> On france.osm.pbf (5.1 GB, 4 cores), `osmium tags-filter` with referenced objects goes from 129 s to 32 s, with byte-identical output. That uses [the osmium-tool fork](https://github.com/cldellow/osmium-tool), which passes the new option.
 >
 > ### A ready-made `osmium` binary
 >
-> A static build of [osmium-tool](https://github.com/osmcode/osmium-tool) against this fork, for Linux x86-64. It needs nothing installed:
+> A static build of [the osmium-tool fork](https://github.com/cldellow/osmium-tool) against this one, for Linux x86-64 (built with its `build-static.sh`). It needs nothing installed:
 >
 > ```bash
 > curl -fLO https://chat-maps-r2.cldellow.com/site/tools/osmium-skip-blobs-1/osmium
