@@ -14,7 +14,7 @@
 > A static build of [the osmium-tool fork](https://github.com/cldellow/osmium-tool) against this one, for Linux x86-64 (built with its `build-static.sh`). It needs nothing installed:
 >
 > ```bash
-> curl -fLO https://chat-maps-r2.cldellow.com/site/tools/osmium-skip-blobs-1/osmium
+> curl -fLO https://github.com/cldellow/osmium-tool/releases/latest/download/osmium
 > ```
 >
 > ```bash
@@ -26,6 +26,8 @@
 > ```
 >
 > Keep the file named `osmium`: it reads its own name to decide which command to run.
+>
+> It comes from the [`latest` release](https://github.com/cldellow/osmium-tool/releases/tag/latest) of the osmium-tool fork, which GitHub Actions rebuilds on every push to that fork's master. Each build uses this repository's master at that time; the release notes give both commits. A push here does not start a build: after one, run the osmium-tool fork's Release workflow by hand (Actions, Release, Run workflow).
 >
 > - `OSMIUM_PBF_SKIP_BLOBS=no` turns off block skipping.
 > - `OSMIUM_POOL_THREADS=N` sets the number of decoding threads.
