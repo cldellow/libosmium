@@ -80,6 +80,24 @@ namespace osmium {
             return true;
         }
 
+        /**
+         * Whether the PBF reader may seek past data blocks it doesn't
+         * need when reading a sorted file. On unless the environment
+         * variable OSMIUM_PBF_SKIP_BLOBS is "off", "false", "no" or "0".
+         */
+        inline bool pbf_skip_blobs() noexcept {
+            const char* env = osmium::detail::getenv_wrapper("OSMIUM_PBF_SKIP_BLOBS");
+            if (env) {
+                if (!strcasecmp(env, "off") ||
+                    !strcasecmp(env, "false") ||
+                    !strcasecmp(env, "no") ||
+                    !strcasecmp(env, "0")) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
         inline std::size_t get_max_queue_size(const char* queue_name, const std::size_t default_value) noexcept {
             assert(queue_name);
             std::string name{"OSMIUM_MAX_"};

@@ -48,7 +48,11 @@ DEALINGS IN THE SOFTWARE.
 #include <protozero/pbf_message.hpp>
 #include <protozero/types.hpp>
 
+#include <algorithm>
+#include <array>
+#include <atomic>
 #include <cassert>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -56,6 +60,12 @@ DEALINGS IN THE SOFTWARE.
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
+
+#ifndef _WIN32
+# include <sys/types.h>
+# include <unistd.h>
+#endif
 
 namespace osmium {
 
@@ -70,6 +80,7 @@ namespace osmium {
                 int m_fd;
                 bool m_want_buffered_pages_removed;
                 std::atomic<bool>* m_done;
+                bool m_sorted = false;
 
                 /**
                  * Make sure the input data contains at least the specified
@@ -226,12 +237,285 @@ namespace osmium {
                 void parse_header_blob() {
                     const auto size = check_type_and_get_blob_size("OSMHeader");
                     const osmium::io::Header header{decode_header(read_from_input_queue_with_check(size))};
+                    m_sorted = header.get("sorting") == "Type_then_ID";
                     set_header_value(header);
                 }
 
+#ifndef _WIN32
+                /**
+                 * Skipping data blocks in sorted files
+                 *
+                 * A sorted file has all nodes, then all ways, then all
+                 * relations. A pass that only wants ways or relations
+                 * doesn't need to decompress the nodes to get past them:
+                 * it can find the first block it needs with a binary
+                 * search over byte offsets, and stop after the last.
+                 *
+                 * Each probe looks for the start of a data block at or
+                 * after an offset (the BlobHeader for an OSMData blob
+                 * starts with the bytes 0x0a 0x07 "OSMData", preceded by
+                 * its 4-byte length) and decompresses that one block to
+                 * see which types it holds. The candidate block is checked
+                 * by decoding it, so a chance match inside compressed data
+                 * is passed over.
+                 *
+                 * Damaged blocks are never skipped silently: reading starts
+                 * right after the last good block before the wanted ones and
+                 * stops right at the first good block after them, so any
+                 * damaged block in between is read and reported as usual.
+                 */
+
+                // OSM types as numbers in file order.
+                enum : int {
+                    type_none     = 0,
+                    type_node     = 1,
+                    type_way      = 2,
+                    type_relation = 3,
+                    type_other    = 4 // changesets: never skip around these
+                };
+
+                struct blob_info {
+                    off_t start = -1; // offset of the 4-byte BlobHeader length
+                    off_t end = -1;   // offset just past the blob
+                    int min_type = type_none;
+                    int max_type = type_none;
+                };
+
+                static bool pread_exactly(int fd, char* buffer, std::size_t size, off_t offset) {
+                    while (size > 0) {
+                        const auto n = ::pread(fd, buffer, size, offset);
+                        if (n < 0) {
+                            if (errno == EINTR) {
+                                continue;
+                            }
+                            return false;
+                        }
+                        if (n == 0) {
+                            return false;
+                        }
+                        buffer += n;
+                        size -= static_cast<std::size_t>(n);
+                        offset += n;
+                    }
+                    return true;
+                }
+
+                static int group_type(const protozero::data_view& group) {
+                    protozero::pbf_message<OSMFormat::PrimitiveGroup> pbf_group{group};
+                    while (pbf_group.next()) {
+                        switch (pbf_group.tag()) {
+                            case OSMFormat::PrimitiveGroup::repeated_Node_nodes:
+                            case OSMFormat::PrimitiveGroup::optional_DenseNodes_dense:
+                                return type_node;
+                            case OSMFormat::PrimitiveGroup::repeated_Way_ways:
+                                return type_way;
+                            case OSMFormat::PrimitiveGroup::repeated_Relation_relations:
+                                return type_relation;
+                            default:
+                                return type_other;
+                        }
+                    }
+                    return type_none;
+                }
+
+                // Fill in min_type and max_type from a decompressed PrimitiveBlock.
+                static void block_types(const protozero::data_view& block, blob_info& info) {
+                    protozero::pbf_message<OSMFormat::PrimitiveBlock> pbf_block{block};
+                    while (pbf_block.next(OSMFormat::PrimitiveBlock::repeated_PrimitiveGroup_primitivegroup, protozero::pbf_wire_type::length_delimited)) {
+                        const int type = group_type(pbf_block.get_view());
+                        if (type == type_none) {
+                            continue;
+                        }
+                        if (info.min_type == type_none || type < info.min_type) {
+                            info.min_type = type;
+                        }
+                        info.max_type = std::max(info.max_type, type);
+                    }
+                }
+
+                /**
+                 * Read and decode the data block whose BlobHeader length
+                 * is at offset start. Returns false if there isn't a valid
+                 * data block there.
+                 */
+                bool read_blob_at(off_t start, off_t file_end, blob_info& info) const {
+                    try {
+                        std::array<char, sizeof(uint32_t)> size_buffer{};
+                        if (start + 4 > file_end || !pread_exactly(m_fd, size_buffer.data(), size_buffer.size(), start)) {
+                            return false;
+                        }
+                        const auto header_size = get_size_in_network_byte_order(size_buffer.data());
+                        if (header_size == 0 || header_size > static_cast<uint32_t>(max_blob_header_size) || start + 4 + header_size > file_end) {
+                            return false;
+                        }
+                        std::string header(header_size, '\0');
+                        if (!pread_exactly(m_fd, &header[0], header_size, start + 4)) {
+                            return false;
+                        }
+                        const auto blob_size = decode_blob_header(protozero::data_view{header.data(), header.size()}, "OSMData");
+                        if (blob_size > max_uncompressed_blob_size || start + 4 + static_cast<off_t>(header_size) + static_cast<off_t>(blob_size) > file_end) {
+                            return false;
+                        }
+                        std::string blob(blob_size, '\0');
+                        if (!pread_exactly(m_fd, &blob[0], blob_size, start + 4 + header_size)) {
+                            return false;
+                        }
+                        std::string output;
+                        blob_info result;
+                        result.start = start;
+                        result.end = start + 4 + static_cast<off_t>(header_size) + static_cast<off_t>(blob_size);
+                        block_types(decode_blob(blob, output), result);
+                        info = result;
+                        return true;
+                    } catch (const std::exception&) {
+                        return false;
+                    }
+                }
+
+                /**
+                 * Find the first valid data block that starts at or after
+                 * offset pos. Returns false if there is none before file_end.
+                 */
+                bool find_blob_from(off_t pos, off_t file_end, blob_info& info) const {
+                    static constexpr const char marker[] = "\x0a\x07OSMData";
+                    constexpr std::size_t marker_size = sizeof(marker) - 1;
+                    constexpr std::size_t prefix = sizeof(uint32_t); // marker starts after the length
+                    constexpr std::size_t chunk_size = 256UL * 1024UL;
+
+                    std::vector<char> buffer;
+                    off_t chunk_start = pos;
+                    while (chunk_start < file_end) {
+                        const auto size = static_cast<std::size_t>(std::min<off_t>(chunk_size + prefix + marker_size, file_end - chunk_start));
+                        buffer.resize(size);
+                        if (!pread_exactly(m_fd, buffer.data(), size, chunk_start)) {
+                            return false;
+                        }
+                        auto it = buffer.begin();
+                        while (true) {
+                            it = std::search(it, buffer.end(), marker, marker + marker_size);
+                            if (it == buffer.end()) {
+                                break;
+                            }
+                            const auto marker_offset = chunk_start + (it - buffer.begin());
+                            const off_t start = marker_offset - static_cast<off_t>(prefix);
+                            if (start >= pos && read_blob_at(start, file_end, info)) {
+                                return true;
+                            }
+                            ++it;
+                        }
+                        chunk_start += static_cast<off_t>(chunk_size);
+                    }
+                    return false;
+                }
+
+                struct blob_range {
+                    off_t after_last_unwanted; // end of the last good block for which wanted() is false
+                    off_t first_wanted;        // start of the first good block for which wanted() is true
+                };
+
+                /**
+                 * Binary search for where wanted(block) turns true. In a
+                 * sorted file, wanted() must be false for some leading run
+                 * of blocks and true for all the rest. Blocks that can't be
+                 * decoded are passed over by the search, so the two
+                 * offsets differ if there are bad blocks between them;
+                 * reading from after_last_unwanted to first_wanted reads
+                 * them (and reports them).
+                 */
+                template <typename TPredicate>
+                blob_range find_wanted_blobs(off_t data_start, off_t file_end, TPredicate&& wanted) const {
+                    off_t lo = data_start; // always the start of the file's data or the end of an unwanted block
+                    off_t hi = file_end;
+                    while (lo < hi) {
+                        const off_t mid = lo + (hi - lo) / 2;
+                        blob_info info;
+                        if (!find_blob_from(mid, file_end, info) || wanted(info)) {
+                            hi = mid;
+                        } else {
+                            lo = info.end;
+                        }
+                    }
+                    blob_info info;
+                    return {lo, find_blob_from(lo, file_end, info) ? info.start : file_end};
+                }
+
+                /**
+                 * Work out which part of a sorted file this pass needs.
+                 * Seeks the file to the first data block wanted, and
+                 * returns the offset to stop reading at (-1 to read to
+                 * the end).
+                 */
+                int64_t skip_to_wanted_blobs() {
+                    const auto types = read_types();
+                    if (m_fd == -1 || !m_sorted || !osmium::config::pbf_skip_blobs() ||
+                        (types & osmium::osm_entity_bits::changeset)) {
+                        return -1;
+                    }
+
+                    const int want_min = (types & osmium::osm_entity_bits::node) ? type_node
+                                       : (types & osmium::osm_entity_bits::way) ? type_way
+                                       : type_relation;
+                    const int want_max = (types & osmium::osm_entity_bits::relation) ? type_relation
+                                       : (types & osmium::osm_entity_bits::way) ? type_way
+                                       : type_node;
+                    if (want_min == type_node && want_max == type_relation) {
+                        return -1;
+                    }
+
+                    const off_t data_start = ::lseek(m_fd, 0, SEEK_CUR);
+                    if (data_start < 0) {
+                        return -1; // not seekable (a pipe)
+                    }
+                    const off_t file_end = ::lseek(m_fd, 0, SEEK_END);
+                    if (file_end < 0 || ::lseek(m_fd, data_start, SEEK_SET) != data_start) {
+                        return -1;
+                    }
+
+                    off_t start = data_start;
+                    if (want_min > type_node) {
+                        start = find_wanted_blobs(data_start, file_end, [&](const blob_info& info) {
+                            return info.max_type >= want_min;
+                        }).after_last_unwanted;
+                    }
+                    off_t stop = -1;
+                    if (want_max < type_relation) {
+                        stop = find_wanted_blobs(start, file_end, [&](const blob_info& info) {
+                            return info.min_type > want_max;
+                        }).first_wanted;
+                    }
+
+                    if (start != data_start) {
+                        if (::lseek(m_fd, start, SEEK_SET) != start) {
+                            throw osmium::pbf_error{"seek failed"};
+                        }
+                        if (m_offset_ptr) {
+                            *m_offset_ptr = static_cast<std::size_t>(start);
+                        }
+                    }
+                    return stop;
+                }
+
+                // Whether reading has got to offset stop (-1: never).
+                bool reached(int64_t stop) const {
+                    return stop >= 0 && ::lseek(m_fd, 0, SEEK_CUR) >= stop;
+                }
+#else
+                int64_t skip_to_wanted_blobs() {
+                    return -1;
+                }
+
+                bool reached(int64_t /*stop*/) const {
+                    return false;
+                }
+#endif
+
                 void parse_data_blobs() {
                     const bool use_pool = osmium::config::use_pool_threads_for_pbf_parsing();
+                    const auto stop = skip_to_wanted_blobs();
                     while (!*m_done) {
+                        if (reached(stop)) {
+                            break;
+                        }
                         const auto size = check_type_and_get_blob_size("OSMData");
                         if (!size) {
                             break;
