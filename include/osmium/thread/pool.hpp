@@ -62,7 +62,7 @@ namespace osmium {
 
             inline int get_pool_size(int num_threads, int user_setting, unsigned hardware_concurrency) {
                 if (num_threads == 0) {
-                    num_threads = user_setting ? user_setting : -2;
+                    num_threads = user_setting ? user_setting : static_cast<int>(hardware_concurrency);
                 }
 
                 if (num_threads < 0) {
@@ -151,7 +151,7 @@ namespace osmium {
              * Create thread pool with the given number of threads. If
              * num_threads is 0, the number of threads is read from
              * the environment variable OSMIUM_POOL_THREADS. The default
-             * value in that case is -2.
+             * in that case is the number of cores on the system.
              *
              * If the number of threads is a negative number, it will be
              * set to the actual number of cores on the system plus the
