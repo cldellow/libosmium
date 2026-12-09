@@ -41,6 +41,7 @@ DEALINGS IN THE SOFTWARE.
 #include <osmium/io/error.hpp>
 #include <osmium/io/file.hpp>
 #include <osmium/io/header.hpp>
+#include <osmium/io/untagged_nodes_filter.hpp>
 #include <osmium/memory/buffer.hpp>
 #include <osmium/osm/entity_bits.hpp>
 #include <osmium/thread/pool.hpp>
@@ -133,6 +134,7 @@ namespace osmium {
             osmium::osm_entity_bits::type m_read_which_entities = osmium::osm_entity_bits::all;
             osmium::io::read_meta m_read_metadata = osmium::io::read_meta::yes;
             osmium::io::buffers_type m_buffers_kind = osmium::io::buffers_type::any;
+            osmium::io::untagged_nodes_filter m_untagged_nodes;
 
             void set_option(osmium::thread::Pool& pool) noexcept {
                 m_pool = &pool;
@@ -155,6 +157,10 @@ namespace osmium {
                 m_buffers_kind = value;
             }
 
+            void set_option(osmium::io::untagged_nodes_filter value) noexcept {
+                m_untagged_nodes = std::move(value);
+            }
+
             // This function will run in a separate thread.
             static void parser_thread(osmium::thread::Pool& pool,
                                       int fd,
@@ -167,7 +173,8 @@ namespace osmium {
                                       osmium::io::read_meta read_metadata,
                                       osmium::io::buffers_type buffers_kind,
                                       bool want_buffered_pages_removed,
-                                      std::atomic<bool> *done) {
+                                      std::atomic<bool> *done,
+                                      const osmium::io::untagged_nodes_filter& untagged_nodes) {
                 std::promise<osmium::io::Header> promise{std::move(header_promise)};
                 osmium::io::detail::parser_arguments args = {
                     pool,
@@ -180,7 +187,8 @@ namespace osmium {
                     read_metadata,
                     buffers_kind,
                     want_buffered_pages_removed,
-                    done};
+                    done,
+                    untagged_nodes};
                 creator(args)->parse();
             }
 
@@ -350,7 +358,7 @@ namespace osmium {
                                                           std::move(header_promise), &m_offset, m_read_which_entities,
                                                           m_read_metadata, m_buffers_kind,
                                                           m_decompressor->want_buffered_pages_removed(),
-                                                          &m_done};
+                                                          &m_done, m_untagged_nodes};
             }
 
             template <typename... TArgs>

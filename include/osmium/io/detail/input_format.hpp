@@ -38,6 +38,7 @@ DEALINGS IN THE SOFTWARE.
 #include <osmium/io/file.hpp>
 #include <osmium/io/file_format.hpp>
 #include <osmium/io/header.hpp>
+#include <osmium/io/untagged_nodes_filter.hpp>
 #include <osmium/memory/buffer.hpp>
 #include <osmium/osm/entity_bits.hpp>
 #include <osmium/thread/pool.hpp>
@@ -68,6 +69,7 @@ namespace osmium {
                 osmium::io::buffers_type buffers_kind;
                 bool want_buffered_pages_removed;
                 std::atomic<bool>* done;
+                osmium::io::untagged_nodes_filter untagged_nodes;
             };
 
             class Parser {
@@ -78,6 +80,7 @@ namespace osmium {
                 queue_wrapper<std::string> m_input_queue;
                 osmium::osm_entity_bits::type m_read_which_entities;
                 osmium::io::read_meta m_read_metadata;
+                osmium::io::untagged_nodes_filter m_untagged_nodes;
                 bool m_header_is_done = false;
 
             protected:
@@ -92,6 +95,10 @@ namespace osmium {
 
                 osmium::io::read_meta read_metadata() const noexcept {
                     return m_read_metadata;
+                }
+
+                const osmium::io::untagged_nodes_filter& untagged_nodes() const noexcept {
+                    return m_untagged_nodes;
                 }
 
                 bool header_is_done() const noexcept {
@@ -131,7 +138,8 @@ namespace osmium {
                     m_header_promise(args.header_promise),
                     m_input_queue(args.input_queue),
                     m_read_which_entities(args.read_which_entities),
-                    m_read_metadata(args.read_metadata) {
+                    m_read_metadata(args.read_metadata),
+                    m_untagged_nodes(args.untagged_nodes) {
                 }
 
                 Parser(const Parser&) = delete;

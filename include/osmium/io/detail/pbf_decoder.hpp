@@ -48,6 +48,7 @@ DEALINGS IN THE SOFTWARE.
 #include <osmium/io/detail/zlib.hpp>
 #include <osmium/io/file_format.hpp>
 #include <osmium/io/header.hpp>
+#include <osmium/io/untagged_nodes_filter.hpp>
 #include <osmium/memory/buffer.hpp>
 #include <osmium/osm/box.hpp>
 #include <osmium/osm/entity_bits.hpp>
@@ -218,6 +219,25 @@ namespace osmium {
                 osmium::memory::Buffer m_buffer{initial_buffer_size, osmium::memory::Buffer::auto_grow::internal};
 
                 osmium::io::read_meta m_read_metadata;
+
+                osmium::io::untagged_nodes_filter m_untagged_nodes;
+
+                /**
+                 * In a DenseNodes group, is the next node one without
+                 * tags? If so, this moves past its (empty) entry in the
+                 * keys_vals array.
+                 */
+                static bool next_dense_node_untagged(values_access_int32& tags) {
+                    if (tags.empty()) {
+                        return true;
+                    }
+                    auto peek = tags;
+                    if (peek.next_int32() != 0) {
+                        return false;
+                    }
+                    tags = peek;
+                    return true;
+                }
 
                 void decode_stringtable(const data_view& data) {
                     if (!m_stringtable.empty()) {
@@ -678,20 +698,30 @@ namespace osmium {
                             throw osmium::pbf_error{"PBF format error"};
                         }
 
+                        const auto id = dense_id.update(ids.next_sint64());
+                        const auto lon = dense_longitude.update(lons.next_sint64());
+                        const auto lat = dense_latitude.update(lats.next_sint64());
+
+                        bool untagged = false;
+                        if (m_untagged_nodes) {
+                            untagged = next_dense_node_untagged(tags);
+                            if (untagged && !m_untagged_nodes.keep(id)) {
+                                continue;
+                            }
+                        }
+
                         {
                             osmium::builder::NodeBuilder builder{m_buffer};
                             osmium::Node& node = builder.object();
 
-                            node.set_id(dense_id.update(ids.next_sint64()));
+                            node.set_id(id);
 
-                            const auto lon = dense_longitude.update(lons.next_sint64());
-                            const auto lat = dense_latitude.update(lats.next_sint64());
                             builder.object().set_location(osmium::Location{
                                     convert_pbf_lon(lon),
                                     convert_pbf_lat(lat)
                             });
 
-                            if (!tags.empty()) {
+                            if (!untagged && !tags.empty()) {
                                 build_tag_list_from_dense_nodes(builder, tags);
                             }
                         }
@@ -809,13 +839,46 @@ namespace osmium {
                             throw osmium::pbf_error{"PBF format error"};
                         }
 
+                        const auto id = dense_id.update(ids.next_sint64());
+
+                        bool untagged = false;
+                        if (m_untagged_nodes) {
+                            untagged = next_dense_node_untagged(tags);
+                            if (untagged && !m_untagged_nodes.keep(id)) {
+                                // Move past this node's entries in the other arrays.
+                                if (has_info) {
+                                    if (!versions.empty()) {
+                                        versions.next_int32();
+                                    }
+                                    if (!changesets.empty()) {
+                                        dense_changeset.update(changesets.next_sint64());
+                                    }
+                                    if (!timestamps.empty()) {
+                                        dense_timestamp.update(timestamps.next_sint64());
+                                    }
+                                    if (!uids.empty()) {
+                                        dense_uid.update(uids.next_sint32());
+                                    }
+                                    if (!visibles.empty()) {
+                                        visibles.next_int32();
+                                    }
+                                    if (!user_sids.empty()) {
+                                        dense_user_sid.update(user_sids.next_sint32());
+                                    }
+                                }
+                                dense_longitude.update(lons.next_sint64());
+                                dense_latitude.update(lats.next_sint64());
+                                continue;
+                            }
+                        }
+
                         {
                             bool visible = true;
 
                             osmium::builder::NodeBuilder builder{m_buffer};
                             osmium::Node& node = builder.object();
 
-                            node.set_id(dense_id.update(ids.next_sint64()));
+                            node.set_id(id);
 
                             if (has_info) {
                                 if (!versions.empty()) {
@@ -874,7 +937,7 @@ namespace osmium {
                                 });
                             }
 
-                            if (!tags.empty()) {
+                            if (!untagged && !tags.empty()) {
                                 build_tag_list_from_dense_nodes(builder, tags);
                             }
                         }
@@ -884,10 +947,11 @@ namespace osmium {
 
             public:
 
-                PBFPrimitiveBlockDecoder(const data_view& data, const osmium::osm_entity_bits::type read_types, const osmium::io::read_meta read_metadata) :
+                PBFPrimitiveBlockDecoder(const data_view& data, const osmium::osm_entity_bits::type read_types, const osmium::io::read_meta read_metadata, osmium::io::untagged_nodes_filter untagged_nodes = {}) :
                     m_data(data),
                     m_read_types(read_types),
-                    m_read_metadata(read_metadata) {
+                    m_read_metadata(read_metadata),
+                    m_untagged_nodes(std::move(untagged_nodes)) {
                 }
 
                 PBFPrimitiveBlockDecoder(const PBFPrimitiveBlockDecoder&) = delete;
@@ -1103,18 +1167,20 @@ namespace osmium {
                 std::shared_ptr<std::string> m_input_buffer;
                 osmium::osm_entity_bits::type m_read_types;
                 osmium::io::read_meta m_read_metadata;
+                osmium::io::untagged_nodes_filter m_untagged_nodes;
 
             public:
 
-                PBFDataBlobDecoder(std::string&& input_buffer, const osmium::osm_entity_bits::type read_types, const osmium::io::read_meta read_metadata) :
+                PBFDataBlobDecoder(std::string&& input_buffer, const osmium::osm_entity_bits::type read_types, const osmium::io::read_meta read_metadata, osmium::io::untagged_nodes_filter untagged_nodes = {}) :
                     m_input_buffer(std::make_shared<std::string>(std::move(input_buffer))),
                     m_read_types(read_types),
-                    m_read_metadata(read_metadata) {
+                    m_read_metadata(read_metadata),
+                    m_untagged_nodes(std::move(untagged_nodes)) {
                 }
 
                 osmium::memory::Buffer operator()() {
                     std::string output;
-                    PBFPrimitiveBlockDecoder decoder{decode_blob(*m_input_buffer, output), m_read_types, m_read_metadata};
+                    PBFPrimitiveBlockDecoder decoder{decode_blob(*m_input_buffer, output), m_read_types, m_read_metadata, m_untagged_nodes};
                     return decoder();
                 }
 

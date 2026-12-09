@@ -522,7 +522,7 @@ namespace osmium {
                         }
                         std::string input_buffer{read_from_input_queue_with_check(size)};
 
-                        PBFDataBlobDecoder data_blob_parser{std::move(input_buffer), read_types(), read_metadata()};
+                        PBFDataBlobDecoder data_blob_parser{std::move(input_buffer), read_types(), read_metadata(), untagged_nodes()};
 
                         if (use_pool) {
                             send_to_output_queue(get_pool().submit(std::move(data_blob_parser)));

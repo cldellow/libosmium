@@ -108,7 +108,8 @@ header_buffer_type parse_xml(std::string input) {
         osmium::io::read_meta::yes,
         osmium::io::buffers_type::any,
         false,
-        &done
+        &done,
+        osmium::io::untagged_nodes_filter{}
     };
     osmium::io::detail::XMLParser parser{args};
     parser.parse();
