@@ -45,6 +45,10 @@ DEALINGS IN THE SOFTWARE.
 
 #include <zlib.h>
 
+#ifdef OSMIUM_WITH_LIBDEFLATE
+# include <libdeflate.h>
+#endif
+
 #include <cassert>
 #include <limits>
 #include <string>
@@ -111,6 +115,33 @@ namespace osmium {
             inline protozero::data_view zlib_uncompress_string(const char* input, unsigned long input_size, unsigned long raw_size, std::string& output) { // NOLINT(google-runtime-int)
                 output.resize(raw_size);
 
+#ifdef OSMIUM_WITH_LIBDEFLATE
+                // libdeflate decompresses a whole buffer of known size,
+                // which is what a PBF blob is, much faster than zlib.
+                struct decompressor {
+                    libdeflate_decompressor* d = libdeflate_alloc_decompressor();
+                    decompressor() = default;
+                    decompressor(const decompressor&) = delete;
+                    decompressor& operator=(const decompressor&) = delete;
+                    decompressor(decompressor&&) = delete;
+                    decompressor& operator=(decompressor&&) = delete;
+                    ~decompressor() noexcept {
+                        libdeflate_free_decompressor(d);
+                    }
+                };
+                thread_local decompressor dec;
+                if (!dec.d) {
+                    throw io_error{"failed to uncompress data: out of memory"};
+                }
+                std::size_t actual = 0;
+                const auto result = libdeflate_zlib_decompress(dec.d, input, input_size, &*output.begin(), raw_size, &actual);
+                if (result != LIBDEFLATE_SUCCESS) {
+                    throw io_error{"failed to uncompress data"};
+                }
+                output.resize(actual);
+                return protozero::data_view{output.data(), output.size()};
+#else
+
                 const auto result = ::uncompress(
                     reinterpret_cast<unsigned char*>(&*output.begin()),
                     &raw_size,
@@ -122,6 +153,7 @@ namespace osmium {
                 }
 
                 return protozero::data_view{output.data(), output.size()};
+#endif
             }
 
         } // namespace detail

@@ -1,5 +1,35 @@
 # Libosmium
 
+> **This fork** adds three speed-ups to libosmium:
+>
+> - On sorted PBF files, passes that don't need nodes (or relations) seek past those blocks instead of decompressing them.
+> - The thread pool defaults to one thread per core.
+> - PBF blocks are decompressed with libdeflate when it's installed.
+>
+> On france.osm.pbf (5.1 GB, 4 cores), `osmium tags-filter` with referenced objects goes from 129 s to 38 s, with byte-identical output.
+>
+> ### A ready-made `osmium` binary
+>
+> A static build of [osmium-tool](https://github.com/osmcode/osmium-tool) against this fork, for Linux x86-64. It needs nothing installed:
+>
+> ```bash
+> curl -fLO https://chat-maps-r2.cldellow.com/site/tools/osmium-skip-blobs-1/osmium
+> ```
+>
+> ```bash
+> chmod +x osmium
+> ```
+>
+> ```bash
+> ./osmium --version
+> ```
+>
+> Keep the file named `osmium`: it reads its own name to decide which command to run.
+>
+> - `OSMIUM_PBF_SKIP_BLOBS=no` turns off block skipping.
+> - `OSMIUM_POOL_THREADS=N` sets the number of decoding threads.
+> - To build without libdeflate, configure with `-DOSMIUM_WITHOUT_LIBDEFLATE=ON`.
+
 https://osmcode.org/libosmium
 
 A fast and flexible C++ library for working with OpenStreetMap data.
